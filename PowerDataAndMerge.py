@@ -55,7 +55,9 @@ for year in years:
         all_demand_data.append(df_year)
 
     except Exception as e:
-        print(f"  Failed to fetch IESO data for {year}: {e}")
+        raise RuntimeError(
+        f"Failed to fetch IESO data for {year}"
+    ) from e
 
 df_demand = pd.concat(all_demand_data, ignore_index=True)
 
@@ -72,6 +74,27 @@ df_demand["TimestampUTC"] = (
     pd.to_datetime(df_demand["Date"])
     + pd.to_timedelta(df_demand["Hour"], unit="h")
 ).dt.tz_localize(fixed_est).dt.tz_convert("UTC")
+
+# Check for duplicate demand timestamps
+if df_demand["TimestampUTC"].duplicated().any():
+    raise ValueError("Duplicate electricity-demand timestamps found!")
+
+# Create the expected hourly timeline
+expected_hours = pd.date_range(
+    start=df_demand["TimestampUTC"].min(),
+    end=df_demand["TimestampUTC"].max(),
+    freq="h",
+    tz="UTC"
+)
+
+# Identify missing hours
+missing_hours = expected_hours.difference(
+    pd.DatetimeIndex(df_demand["TimestampUTC"])
+)
+
+if len(missing_hours) > 0:
+    print("WARNING: Missing electricity-demand hours:")
+    print(missing_hours)
 
 print(
     f"Completed IESO Ingestion: {len(df_demand):,} total demand records loaded.\n"
@@ -132,8 +155,17 @@ for region, coords in LOCATIONS.items():
 
 if len(all_weather_data) != len(LOCATIONS):
     raise ValueError("Weather data is missing for one or more regions.")
-
+    
 df_weather = pd.concat(all_weather_data, ignore_index=True)
+# Check for duplicate weather observations
+if df_weather.duplicated(
+    subset=["TimestampUTC", "Region"]
+).any():
+    raise ValueError("Duplicate weather observations found!")
+    
+# Check for invalid humidity values
+if not df_weather["Humidity_Pct"].between(0, 100).all():
+    raise ValueError("Invalid humidity measurements found!")
 # Merge electricity and weather data
 final_df = pd.merge(
     df_demand,
@@ -142,6 +174,22 @@ final_df = pd.merge(
     how="inner",
     validate="one_to_many"
 )
+# Check that every demand hour survived the merge
+original_hours = df_demand["TimestampUTC"].nunique()
+merged_hours = final_df["TimestampUTC"].nunique()
+
+if original_hours != merged_hours:
+    raise ValueError("Demand hours were lost during merging.")
+
+# Check regional coverage
+regions_per_hour = final_df.groupby("TimestampUTC")["Region"].nunique()
+
+if not (regions_per_hour == len(LOCATIONS)).all():
+    raise ValueError("Some hours have incomplete weather coverage.")
+
+# Check missing values
+if final_df.isna().any().any():
+    raise ValueError("Missing values detected in merged dataset.")
 
 # Save dataset
 final_df.to_csv("ml_ready_demand_and_weather.csv", index=False)
