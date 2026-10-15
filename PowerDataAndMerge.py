@@ -1,14 +1,8 @@
-
-    
-  
 import datetime
 import time
 import pandas as pd
 import requests
 
-START_DATE = "2020-01-01"
-# Automatically sets end date to today
-END_DATE = datetime.date.today().strftime("%Y-%m-%d")
 
 # Target Ontario regions with coordinates
 LOCATIONS = {
@@ -127,7 +121,27 @@ for region, coords in LOCATIONS.items():
             ["TimestampUTC", "Region", "Temperature_C", "Humidity_Pct"]
         ]
         all_weather_data.append(df_region)
+        
 
         # Brief pause between calls to respect API limits
+        time.sleep(0.3)
+        
+    except Exception as e:
+        print(f"  Failed to fetch weather data for {region}: {e}")
+        
 
+if len(all_weather_data) != len(LOCATIONS):
+    raise ValueError("Weather data is missing for one or more regions.")
 
+df_weather = pd.concat(all_weather_data, ignore_index=True)
+# Merge electricity and weather data
+final_df = pd.merge(
+    df_demand,
+    df_weather,
+    on="TimestampUTC",
+    how="inner",
+    validate="one_to_many"
+)
+
+# Save dataset
+final_df.to_csv("ml_ready_demand_and_weather.csv", index=False)
