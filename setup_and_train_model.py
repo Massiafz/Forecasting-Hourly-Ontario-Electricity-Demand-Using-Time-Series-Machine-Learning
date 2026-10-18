@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import joblib
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import Pipeline
@@ -159,8 +160,12 @@ if xgb_mae <= threshold:
 else:
     print(f"\nVERDICT: Target not met yet. Tune hyperparameters or features.")
 
-
 # 4 Running the test set to evaluate its accuracy
 print("\n=== FINAL TEST EVALUATION ===")
 y_test_xgb = xgb.predict(X_test)
 evaluate_model(y_test, y_test_xgb, "XGBoost Regressor (Test Set)")
+
+# 5 Saving the model
+if str(input("Do you want to save the model? (y to save): ")) == 'y':
+    joblib.dump(xgb, "model.joblib")
+    print("Model saved successfully as 'model.joblib'")
