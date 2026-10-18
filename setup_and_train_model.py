@@ -158,3 +158,9 @@ if xgb_mae <= threshold:
     print(f"\nVERDICT: Model passed! XGBoost beat target threshold.")
 else:
     print(f"\nVERDICT: Target not met yet. Tune hyperparameters or features.")
+
+
+# 4 Running the test set to evaluate its accuracy
+print("\n=== FINAL TEST EVALUATION ===")
+y_test_xgb = xgb.predict(X_test)
+evaluate_model(y_test, y_test_xgb, "XGBoost Regressor (Test Set)")
