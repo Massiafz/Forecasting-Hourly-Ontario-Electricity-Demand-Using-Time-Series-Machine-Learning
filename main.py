@@ -1,53 +1,43 @@
-# This is the main file for the pipeline will include the functions to input and output the data the model requests
-from datetime import datetime, timedelta
+# User front for predictions
+# Allows users to input data to receive predicted outputs
+
 from model import predict
-import pandas as pd
-
-def getData(df, date, hour, region):
-    d0 = datetime.strptime(date, "%Y-%m-%d")
-
-    def demand_at(date_obj, hour):
-        date_str = date_obj.strftime("%Y-%m-%d")
-        row = df[(df["Date"] == date_str) & (df["Hour"] == hour) & (df["Region"] == region)]
-        if row.empty:
-            return None
-        return row["Ontario Demand"].values[0]
-    
-    tDemand = demand_at(d0, hour)
-
-    if hour - 1 >= 0:
-        prevDemand = demand_at(d0, hour - 1)
-    else:
-        prev_day = d0 - timedelta(days=1)
-        prevDemand = demand_at(prev_day, 23)
-
-    prev_day_24 = d0 - timedelta(days=1)
-    yestDemand = demand_at(prev_day_24, hour)
-    return tDemand, prevDemand, yestDemand
-
-print("Loading Data")
-df = pd.read_csv(
-    "ml_ready_demand_and_weather.csv",
-    dtype={
-        "Date": str,
-        "Hour": int,
-        "Market Demand": int,
-        "Ontario Demand": int,
-        "Region": str,
-        "Temperature_C": float,
-        "Humidity_Pct": float
-    }
-)
-print("Data Loaded")
 
 
-date = str(input("Input date (2020-01-01) or 0 for default values: "))
-if date == "0":
-    predict(df, "2023-04-05", 12, "Toronto", -0.5, 83, 12345, 12483, 12908)
-else:
-    hour = int(input("Input hour: "))
-    region = str(input("Input Location: "))
-    temperature = int(input("Input temperature: "))
-    humidity = int(input("Input humidity: "))
-    tDemand, prevDemand, yestDemand = getData(df,date, hour, region)
-    predict(df,date, hour, region, temperature, humidity, tDemand, prevDemand, yestDemand)
+print("=== Ontario Electricity Demand Predictor ===")
+print("Please enter the required current and historical values:\n")
+
+try:
+    timestamp = input("Timestamp (YYYY-MM-DD HH:MM:SS) [Press Enter for '2026-10-18 20:00:00']: ").strip()
+    if not timestamp:
+        timestamp = "2026-10-18 20:00:00"
+
+    current_temp = float(input("Current Temperature (C) [ex. 12.5]: "))
+    temp_rolling_24h_mean = float(input("24-Hour Mean Temperature (C) [ex. 14.1]: "))
+    current_humidity = float(input("Current Humidity (%) [ex. 68.0]: "))
+    demand_lag_1 = float(input("Demand 1 hour ago (MW) [ex. 16400]: "))
+    demand_lag_24 = float(input("Demand 24 hours ago (MW) [ex. 15800]: "))
+    demand_lag_168 = float(input("Demand 168 hours ago (MW) [ex. 16100]: "))
+
+    prediction = predict(
+        timestamp=timestamp,
+        current_temp=current_temp,
+        temp_rolling_24h_mean=temp_rolling_24h_mean,
+        current_humidity=current_humidity,
+        demand_lag_1=demand_lag_1,
+        demand_lag_24=demand_lag_24,
+        demand_lag_168=demand_lag_168,
+    )
+
+    print("\n" + "==============================================")
+    print(f"PREDICTED DEMAND IN AN HOUR: {prediction:,.2f} MW")
+    print("==============================================")
+
+except ValueError:
+    print(
+        "\nInput Error: Please ensure temperature, humidity, and demand values are entered as numbers."
+    )
+except FileNotFoundError:
+    print(
+        "\nModel Error: 'model.joblib' was not found in the current directory."
+    )
