@@ -1,10 +1,11 @@
-# Virtual environments
+# Virtual environments, caches and notebook-generated outputs.
 .venv/
 venv/
-
-# Python cache files
 __pycache__/
+.pytest_cache/
 *.py[cod]
-
-# Jupyter checkpoints
 .ipynb_checkpoints/
+
+# Data derived from the source CSV and trained model artifacts.
+processed/
+model.joblib
