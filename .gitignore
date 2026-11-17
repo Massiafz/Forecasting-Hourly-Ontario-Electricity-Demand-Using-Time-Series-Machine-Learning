@@ -9,3 +9,15 @@ __pycache__/
 # Data derived from the source CSV and trained model artifacts.
 processed/
 model.joblib
+
+# Stray ImageMagick screenshot created by running `import pd` in a shell.
+/pd
+
+# LaTeX build artifacts.
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.synctex(busy)
