@@ -148,16 +148,25 @@ def build_features(
     raw: pd.DataFrame,
     end_timestamp: pd.Timestamp | None = None,
     include_unlabelled: bool = False,
+    target_hour_weather: bool = False,
 ) -> pd.DataFrame:
     """
     Generate historical demand, weather, and calendar features.
 
-    Construct one row per hour using only information available before
-    the target hour. Reconstruct the complete hourly timeline before
-    generating lags to ensure they represent actual elapsed hours.
+    Each row is indexed by the TARGET hour t (the hour being predicted).
+    Features ending in "_lag1" are observed at t-1, i.e. the latest hour
+    that has actually happened when the forecast is issued ("now").
+    Reconstruct the complete hourly timeline before generating lags to
+    ensure they represent actual elapsed hours.
 
     When include_unlabelled=True, retain rows without known target demand
     so the same feature pipeline can be used for future predictions.
+
+    When target_hour_weather=True, also keep weather observed DURING the
+    target hour (columns ending in "_targethour"). That weather has not
+    happened yet at forecast time, so this treats observed weather as a
+    stand-in for a perfect weather forecast. It is an optimistic, opt-in
+    experiment, and such a model cannot forecast a truly unseen hour.
     """
 
     # Electricity demand is repeated once for every weather region.
@@ -274,9 +283,15 @@ def build_features(
     for column in weather_columns:
         hourly[f"{column}_lag1"] = hourly[column].shift(1)
 
-    # Remove the original target-hour weather measurements.
-    # Only historical weather features are retained for modelling.
-    hourly = hourly.drop(columns=weather_columns)
+    # By default, remove the original target-hour weather measurements so
+    # only historical weather is used. The opt-in experiment keeps them,
+    # renamed so they are never confused with the "_lag1" columns.
+    if target_hour_weather:
+        hourly = hourly.rename(
+            columns={column: f"{column}_targethour" for column in weather_columns}
+        )
+    else:
+        hourly = hourly.drop(columns=weather_columns)
 
     # Identify the input features by excluding the electricity demand target.
     feature_columns = [
@@ -302,7 +317,8 @@ def build_features(
 
 def prepare(
     input_path: Path = SOURCE_FILE,
-    output_dir: Path = PROCESSED_DIR
+    output_dir: Path = PROCESSED_DIR,
+    target_hour_weather: bool = False,
 ) -> dict[str, Path]:
     """
     Prepare and export datasets for machine-learning model development.
@@ -317,7 +333,7 @@ def prepare(
     # Load the merged dataset and generate the complete feature table
     # using the same feature-engineering logic as the prediction pipeline.
     raw = load_source(input_path)
-    features = build_features(raw)
+    features = build_features(raw, target_hour_weather=target_hour_weather)
 
     # Determine the number of usable hourly observations.
     # Ensure enough examples exist to create nonempty datasets.

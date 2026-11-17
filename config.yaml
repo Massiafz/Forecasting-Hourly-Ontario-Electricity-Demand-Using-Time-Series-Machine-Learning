@@ -1,0 +1,48 @@
+# Experiment configuration for setup_and_train_model.py
+#
+# To try a new setting: edit a copy of this file (e.g. configs/my_try.yaml)
+# and run
+#     python setup_and_train_model.py --config configs/my_try.yaml --note "what I changed and why"
+# Every run is appended to experiments/log.csv. Do not delete rows from the log,
+# including bad runs; the spec requires failed/negative runs to be recorded.
+#
+# The values below reproduce the Milestone 3/4 baseline exactly
+# (XGBoost validation MAE 185.63 MW, Ridge 365.20 MW).
+
+seeds: [42]               # XGBoost is retrained once per seed; Ridge is deterministic.
+
+features:
+  # false (default): weather observed at t-1, the latest hour that has happened
+  #                  when the forecast for hour t is made.
+  # true:            ALSO use weather observed during the target hour t, as a
+  #                  stand-in for a perfect weather forecast. Optimistic: report
+  #                  it as an ablation, not as the headline model.
+  target_hour_weather: false
+
+  # Features to remove, for ablations. Examples:
+  #   [DemandLag_168]          drop the one-week demand lag
+  #   [Month]                  drop month of year
+  #   [Humidity_Pct_*]         wildcards are allowed
+  drop: []
+
+training:
+  # Recency sample weighting. null = all training hours weighted equally.
+  # A number H (in years) means a training hour that is H years older than the
+  # newest training hour gets half the weight (exponential decay).
+  recency_half_life_years: null
+
+models:
+  ridge:
+    alpha: 1.0            # L2 penalty strength
+  xgboost:
+    n_estimators: 200     # number of boosting rounds (trees)
+    learning_rate: 0.05   # shrinkage applied to each tree
+    max_depth: 5          # maximum depth of each tree
+    min_child_weight: 1   # library default
+    subsample: 1.0        # library default (fraction of rows per tree)
+    colsample_bytree: 1.0 # library default (fraction of features per tree)
+    reg_lambda: 1.0       # library default (L2 penalty on leaf weights)
+    reg_alpha: 0.0        # library default (L1 penalty on leaf weights)
+    gamma: 0.0            # library default (minimum loss reduction to split)
+    objective: reg:squarederror
+    n_jobs: 4

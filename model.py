@@ -125,10 +125,23 @@ def predict(
     # using the same feature-engineering function used during training.
     # Unlabelled rows are allowed so future hours can be predicted
     # even though their actual electricity demand is not yet known.
+    # Models trained with target-hour weather (an optimistic experiment
+    # that treats observed weather as a perfect forecast) need weather for
+    # the hour being predicted, which does not exist for an unseen hour.
+    target_hour_weather = bundle.get("target_hour_weather", False)
+
+    if target_hour_weather and target_hour > latest:
+        raise ValueError(
+            "This model uses target-hour weather and can only evaluate "
+            "historical hours; retrain with target_hour_weather: false "
+            "to forecast an unseen hour"
+        )
+
     features = build_features(
         raw,
         end_timestamp=target_hour,
-        include_unlabelled=True
+        include_unlabelled=True,
+        target_hour_weather=target_hour_weather,
     )
 
     # Check that the requested target hour has sufficient historical
