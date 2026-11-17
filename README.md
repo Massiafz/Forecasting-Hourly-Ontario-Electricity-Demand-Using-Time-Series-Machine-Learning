@@ -101,3 +101,9 @@ python setup_and_train_model.py
 python -m pytest -q
 python main.py
 ```
+
+Hyperparameters, seeds and feature switches are read from `config.yaml`. By default, training
+scores the validation split only. `python setup_and_train_model.py --final` also scores the test
+split and refreshes `results/`. Every run is appended to `experiments/log.csv`. See
+[experiments/README.md](experiments/README.md) for the Milestone 5 tuning workflow and the recorded
+starting settings.

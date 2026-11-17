@@ -1,10 +1,27 @@
-"""Train and evaluate aligned naive, Ridge and XGBoost forecasting models."""
+"""Train and evaluate aligned naive, Ridge and XGBoost forecasting models.
 
+Usage (from the repository root):
+    python setup_and_train_model.py                          # tune mode: validation only
+    python setup_and_train_model.py --config configs/x.yaml --note "why"
+    python setup_and_train_model.py --seeds 42 43 44 45 46   # repeated seeds
+    python setup_and_train_model.py --final                  # ALSO score the test set
+
+Tune mode never scores the test set. Use --final once, after the team has
+chosen the final configuration on validation results.
+"""
+
+import argparse
+import fnmatch
+import json
+import subprocess
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
+import yaml
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import Pipeline
@@ -18,6 +35,16 @@ from prepare_features import FIXED_EST, PROCESSED_DIR, ROOT, TARGET_COLUMN, TIME
 RESULTS_DIR = ROOT / "results"
 MODEL_PATH = ROOT / "model.joblib"
 SEED = 42
+# Hyperparameters, seeds and feature switches live in config.yaml so the
+# team can tune without editing code. Each run is logged to experiments/.
+CONFIG_PATH = ROOT / "config.yaml"
+EXPERIMENTS_DIR = ROOT / "experiments"
+LOG_COLUMNS = [
+    "RunID", "DateUTC", "Commit", "UncommittedChanges", "Mode", "Model", "Seed",
+    "Hyperparameters", "TargetHourWeather", "DroppedFeatures", "RecencyHalfLifeYears",
+    "NFeatures", "Val_MAE_MW", "Val_RMSE_MW", "Val_MAPE_pct", "Val_Bias_MW",
+    "Test_MAE_MW", "Test_RMSE_MW", "Test_MAPE_pct", "Test_Bias_MW", "TrainSeconds", "Note",
+]
 # Simple forecasts establish how much value the learned models add.
 # Each benchmark predicts demand using its measured value 1, 24, or 168 hours ago.
 BENCHMARKS = {"Naive_previous_hour": 1, "Naive_previous_day": 24, "Naive_previous_week": 168}
@@ -183,87 +210,240 @@ def discrepancy_analysis(test: pd.DataFrame, predicted: np.ndarray, model_name: 
     (results_dir / "discrepancy_analysis.md").write_text("\n".join(lines), encoding="utf-8")
 
 
-# Run the complete experiment using one feature set for every model.
-# Only training rows fit models; validation MAE selects the winner, while
-# the later test period supplies a separate final performance estimate.
+# Read and sanity-check the experiment configuration so a typo fails
+# immediately instead of silently training with a default value.
+def load_config(path: Path = CONFIG_PATH) -> dict:
+    with open(path, encoding="utf-8") as handle:
+        config = yaml.safe_load(handle)
+    for section in ("seeds", "features", "training", "models"):
+        if section not in config:
+            raise ValueError(f"{path}: missing '{section}' section")
+    seeds = config["seeds"]
+    if not isinstance(seeds, list) or not seeds or not all(isinstance(s, int) for s in seeds):
+        raise ValueError(f"{path}: 'seeds' must be a non-empty list of integers")
+    if not {"ridge", "xgboost"}.issubset(config["models"]):
+        raise ValueError(f"{path}: 'models' needs 'ridge' and 'xgboost' entries")
+    config["features"].setdefault("target_hour_weather", False)
+    config["features"]["drop"] = list(config["features"].get("drop") or [])
+    config["training"].setdefault("recency_half_life_years", None)
+    return config
+
+
+# Apply the ablation list: remove every feature matching a name or wildcard.
+# A pattern that matches nothing is almost always a typo, so it is an error.
+def select_features(columns: list[str], drop_patterns: list[str]) -> tuple[list[str], list[str]]:
+    unmatched = [p for p in drop_patterns if not any(fnmatch.fnmatchcase(c, p) for c in columns)]
+    if unmatched:
+        raise ValueError(f"features.drop patterns match no feature: {unmatched}")
+    dropped = [c for c in columns if any(fnmatch.fnmatchcase(c, p) for p in drop_patterns)]
+    kept = [c for c in columns if c not in dropped]
+    if not kept:
+        raise ValueError("features.drop removed every feature")
+    return kept, dropped
+
+
+# Optional exponential recency weighting: an hour that is `half_life_years`
+# older than the newest training hour counts half as much in the loss.
+def recency_weights(index: pd.DatetimeIndex, half_life_years: float | None) -> np.ndarray | None:
+    if half_life_years is None:
+        return None
+    if half_life_years <= 0:
+        raise ValueError("training.recency_half_life_years must be positive or null")
+    age_years = (index.max() - index).total_seconds().to_numpy() / (365.25 * 24 * 3600)
+    return 0.5 ** (age_years / half_life_years)
+
+
+# Record which code produced a run. "Uncommitted" means tracked files were
+# edited after that commit, so the commit alone may not reproduce the run.
+def git_state() -> tuple[str, bool | None]:
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT,
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        return commit, bool(dirty)
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown", None
+
+
+# Show which inputs each model relies on. Ridge coefficients are in MW per
+# one standard deviation of the feature (inputs are standardized); XGBoost
+# gain is the average loss reduction from splits that use the feature.
+def importance_table(ridge: Pipeline, xgb: XGBRegressor, features: list[str]) -> pd.DataFrame:
+    gain = xgb.get_booster().get_score(importance_type="gain")
+    table = pd.DataFrame({
+        "Feature": features,
+        "Ridge_coef_MW_per_SD": ridge.named_steps["ridge"].coef_,
+        "XGBoost_gain": [gain.get(feature, 0.0) for feature in features],
+    })
+    table["XGBoost_gain_share"] = table["XGBoost_gain"] / table["XGBoost_gain"].sum()
+    return table.sort_values("XGBoost_gain", ascending=False).reset_index(drop=True)
+
+
+# Run one experiment defined by a config file. Only training rows fit the
+# models; validation MAE selects the winner. The test split is scored only
+# with final=True, so tuning never looks at the test period.
 def train_and_evaluate(
+    config_path: Path = CONFIG_PATH,
+    seeds: list[int] | None = None,
+    final: bool = False,
+    note: str = "",
     processed_dir: Path = PROCESSED_DIR,
     results_dir: Path = RESULTS_DIR,
     model_path: Path = MODEL_PATH,
+    experiments_dir: Path = EXPERIMENTS_DIR,
 ) -> pd.DataFrame:
+    config = load_config(config_path)
+    if seeds:
+        config["seeds"] = list(seeds)
+    target_hour_weather = bool(config["features"]["target_hour_weather"])
+    half_life = config["training"]["recency_half_life_years"]
+
     # Regenerate the default split files from the canonical preprocessing logic.
     # For a custom split directory, require all three prepared CSV files.
     if processed_dir == PROCESSED_DIR:
-        prepare()
+        prepare(target_hour_weather=target_hour_weather)
     elif not all((processed_dir / f"{name}.csv").exists() for name in ("train", "validation", "test")):
         raise FileNotFoundError(f"Missing prepared splits in {processed_dir}")
     data = load_splits(processed_dir)
-    features = [column for column in data["train"].columns if column != TARGET_COLUMN]
-    # Ridge is a regularized linear baseline; scaling puts its inputs
-    # on comparable scales. XGBoost learns nonlinear feature interactions
-    # and uses a fixed random seed for repeatable training.
-    models = {
-        "Ridge": Pipeline([("scale", StandardScaler()), ("ridge", Ridge(alpha=1.0))]),
-        "XGBoost": XGBRegressor(
-            n_estimators=200, learning_rate=0.05, max_depth=5, random_state=SEED,
-            n_jobs=4, objective="reg:squarederror",
-        ),
-    }
-    # Fit both learned models only on the earliest 70% training period.
-    # Neither validation nor test observations are used to fit them.
+    all_features = [column for column in data["train"].columns if column != TARGET_COLUMN]
+    features, dropped = select_features(all_features, config["features"]["drop"])
+
     x_train, y_train = data["train"][features], data["train"][TARGET_COLUMN]
-    for model in models.values():
-        model.fit(x_train, y_train)
+    weights = recency_weights(data["train"].index, half_life)
+    splits = ["validation", "test"] if final else ["validation"]
 
-    # Create the output folder and gather predictions for the later periods.
-    results_dir.mkdir(parents=True, exist_ok=True)
+    started = datetime.now(timezone.utc)
+    run_id = started.strftime("%Y%m%d-%H%M%S")
+    run_dir = experiments_dir / "runs" / run_id
+    run_dir.mkdir(parents=True, exist_ok=False)
+    with open(run_dir / "config.yaml", "w", encoding="utf-8") as handle:
+        yaml.safe_dump(config, handle, sort_keys=False)
+
     rows = []
-    split_predictions = {}
-    # Evaluate simple lag-based forecasts and both learned models on the
-    # same target hours, enabling a fair side-by-side comparison.
-    for split in ("validation", "test"):
-        frame = data[split]
-        # A naive model simply reuses historical demand: no fitting needed.
-        predictions = {name: frame[f"DemandLag_{lag}"].to_numpy() for name, lag in BENCHMARKS.items()}
-        # Apply exactly the same training feature columns to each learned model.
-        predictions.update({name: model.predict(frame[features]) for name, model in models.items()})
-        split_predictions[split] = predictions
-        predictions_table(frame, predictions).to_csv(results_dir / f"predictions_{split}.csv", index=False)
-        for name, predicted in predictions.items():
-            rows.append({"Split": split, "Model": name, **score(frame[TARGET_COLUMN], predicted)})
+    predictions = {split: {} for split in splits}
+    fitted = {}
 
-    # Save the complete metrics table, including baselines, for both splits.
+    def evaluate(name: str, seed: int | None, predict, train_seconds: float | None) -> None:
+        for split in splits:
+            predicted = predict(data[split])
+            if seed is None or seed == config["seeds"][0]:
+                predictions[split][name] = predicted
+            rows.append({"Split": split, "Model": name, "Seed": seed,
+                         **score(data[split][TARGET_COLUMN], predicted), "TrainSeconds": train_seconds})
+
+    # Naive benchmarks reuse past demand directly and need no fitting.
+    # They always use the demand lags, even if an ablation drops them from the models.
+    for name, lag in BENCHMARKS.items():
+        evaluate(name, None, lambda frame, lag=lag: frame[f"DemandLag_{lag}"].to_numpy(), None)
+
+    # Ridge is deterministic, so a single fit represents every seed.
+    ridge = Pipeline([("scale", StandardScaler()), ("ridge", Ridge(**config["models"]["ridge"]))])
+    start = time.perf_counter()
+    ridge.fit(x_train, y_train, **({"ridge__sample_weight": weights} if weights is not None else {}))
+    fitted["Ridge"] = ridge
+    evaluate("Ridge", None, lambda frame: ridge.predict(frame[features]), time.perf_counter() - start)
+
+    # XGBoost is refit for each seed so run-to-run variability can be reported.
+    for seed in config["seeds"]:
+        xgb = XGBRegressor(**config["models"]["xgboost"], random_state=seed)
+        start = time.perf_counter()
+        xgb.fit(x_train, y_train, sample_weight=weights)
+        if seed == config["seeds"][0]:
+            fitted["XGBoost"] = xgb
+        evaluate("XGBoost", seed, lambda frame, xgb=xgb: xgb.predict(frame[features]),
+                 time.perf_counter() - start)
+
     metrics = pd.DataFrame(rows)
-    metrics.to_csv(results_dir / "baseline_table.csv", index=False)
-    # Select Ridge or XGBoost using validation MAE only. Test results are
-    # already recorded but are deliberately excluded from model selection.
-    selected = (
-        metrics[(metrics["Split"] == "validation") & metrics["Model"].isin(models)]
-        .sort_values(["MAE_MW", "Model"]).iloc[0]["Model"]
+    metrics.to_csv(run_dir / "metrics.csv", index=False)
+
+    # Mean ± standard deviation across seeds (SD is blank for single fits).
+    summary = (
+        metrics.groupby(["Split", "Model"], sort=False)
+        .agg(Runs=("MAE_MW", "size"), MAE_mean=("MAE_MW", "mean"), MAE_SD=("MAE_MW", "std"),
+             RMSE_mean=("RMSE_MW", "mean"), MAPE_mean=("MAPE_pct", "mean"), Bias_mean=("Bias_MW", "mean"))
+        .reset_index()
     )
-    # Check whether the selected model beats the strongest simple reference
-    # (previous-hour naive) by at least 5% on validation MAE.
-    best_val = metrics.loc[(metrics["Split"] == "validation") & (metrics["Model"] == selected), "MAE_MW"].iloc[0]
-    naive_val = metrics.loc[(metrics["Split"] == "validation") & (metrics["Model"] == "Naive_previous_hour"), "MAE_MW"].iloc[0]
-    # Save the winning estimator together with its exact feature order,
-    # forecast horizon, and training period for compatible predictions.
+    summary.to_csv(run_dir / "summary.csv", index=False)
+    importance_table(fitted["Ridge"], fitted["XGBoost"], features).to_csv(
+        run_dir / "feature_importance.csv", index=False
+    )
+
+    # Select Ridge or XGBoost using mean validation MAE only.
+    validation = summary[summary["Split"] == "validation"].set_index("Model")
+    selected = validation.loc[["Ridge", "XGBoost"], "MAE_mean"].idxmin()
+    best_val = validation.loc[selected, "MAE_mean"]
+    naive_val = validation.loc["Naive_previous_hour", "MAE_mean"]
+
+    # Save the winning estimator (first seed) with everything prediction needs.
     model_path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump({
-        "model": models[selected], "feature_columns": features, "model_name": selected,
+        "model": fitted[selected], "feature_columns": features, "model_name": selected,
         "forecast_horizon_hours": 1, "calendar_timezone": "fixed_EST_UTC-5",
+        "target_hour_weather": target_hour_weather, "run_id": run_id, "config": config,
         "train_start_utc": data["train"].index.min().isoformat(),
         "train_end_utc": data["train"].index.max().isoformat(),
     }, model_path)
-    # Diagnose the chosen model on test data and save plots and a report.
-    discrepancy_analysis(data["test"], split_predictions["test"][selected], selected, results_dir)
+
+    # Final mode refreshes the report artifacts in results/ from the test split.
+    if final:
+        results_dir.mkdir(parents=True, exist_ok=True)
+        metrics.to_csv(results_dir / "baseline_table.csv", index=False)
+        for split in splits:
+            predictions_table(data[split], predictions[split]).to_csv(
+                results_dir / f"predictions_{split}.csv", index=False
+            )
+        discrepancy_analysis(data["test"], predictions["test"][selected], selected, results_dir)
+
+    # Append one row per model and seed to the shared, append-only experiment log.
+    commit, dirty = git_state()
+    hyperparameters = {"Ridge": config["models"]["ridge"], "XGBoost": config["models"]["xgboost"]}
+    log_rows = []
+    for (model, seed), group in metrics.groupby(["Model", "Seed"], dropna=False, sort=False):
+        by_split = group.set_index("Split")
+        entry = {
+            "RunID": run_id, "DateUTC": started.isoformat(timespec="seconds"), "Commit": commit, "UncommittedChanges": dirty,
+            "Mode": "final" if final else "tune", "Model": model,
+            "Seed": "" if pd.isna(seed) else int(seed),
+            "Hyperparameters": json.dumps(hyperparameters.get(model, {}), sort_keys=True),
+            "TargetHourWeather": target_hour_weather, "DroppedFeatures": ";".join(dropped),
+            "RecencyHalfLifeYears": half_life, "NFeatures": len(features),
+            "TrainSeconds": by_split["TrainSeconds"].iloc[0], "Note": note,
+        }
+        for split, prefix in (("validation", "Val"), ("test", "Test")):
+            for metric in ("MAE_MW", "RMSE_MW", "MAPE_pct", "Bias_MW"):
+                entry[f"{prefix}_{metric}"] = by_split.loc[split, metric] if split in by_split.index else ""
+        log_rows.append(entry)
+    log_path = experiments_dir / "log.csv"
+    pd.DataFrame(log_rows, columns=LOG_COLUMNS).to_csv(
+        log_path, mode="a", header=not log_path.exists(), index=False, float_format="%.4f"
+    )
+
     # Display a concise run summary in the terminal.
-    print(metrics.to_string(index=False, float_format=lambda x: f"{x:.2f}"))
-    print(f"\nSelected model: {selected} (smallest validation MAE)")
+    print(summary.to_string(index=False, float_format=lambda x: f"{x:.2f}"))
+    print(f"\nRun {run_id}: features={len(features)}, dropped={dropped or 'none'}, "
+          f"target_hour_weather={target_hour_weather}, recency_half_life_years={half_life}")
+    print(f"Selected model: {selected} (smallest mean validation MAE)")
     print(f"5% improvement over last-hour naive achieved: {bool(best_val <= 0.95 * naive_val)}")
-    print(f"Model: {model_path}; results: {results_dir}")
+    if not final:
+        print("Test split NOT scored (tune mode). Use --final only for the agreed final configuration.")
+    print(f"Logged to {log_path}; run outputs in {run_dir}")
     return metrics
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", type=Path, default=CONFIG_PATH, help="experiment config (default: config.yaml)")
+    parser.add_argument("--seeds", type=int, nargs="+", help="override the config's XGBoost seeds")
+    parser.add_argument("--final", action="store_true", help="also score the test split and refresh results/")
+    parser.add_argument("--note", default="", help="why this run was made; stored in the experiment log")
+    return parser.parse_args()
 
 
 # Only run training when this file is executed directly, not when imported.
 if __name__ == "__main__":
-    train_and_evaluate()
+    args = parse_args()
+    train_and_evaluate(config_path=args.config, seeds=args.seeds, final=args.final, note=args.note)

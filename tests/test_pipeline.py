@@ -25,7 +25,15 @@ from prepare_features import (
     load_source
 )
 
-from setup_and_train_model import load_splits, score
+import yaml
+
+from setup_and_train_model import (
+    load_splits,
+    recency_weights,
+    score,
+    select_features,
+    train_and_evaluate,
+)
 
 
 # Create a small artificial dataset with predictable electricity demand
@@ -383,3 +391,80 @@ def test_saved_splits(tmp_path):
         for c in split["train"].columns
         if c.startswith("DemandLag_")
     ]
+
+# TEST 7: Target-hour weather is opt-in and clearly labelled.
+#
+# By default the row for target hour t only contains weather from t-1.
+# With target_hour_weather=True, weather observed during hour t is added
+# under a "_targethour" suffix (a stand-in for a perfect weather forecast).
+def test_target_hour_weather_is_opt_in():
+    raw = synthetic_source()
+    timestamp = raw[TIMESTAMP_COLUMN].min() + pd.Timedelta(hours=200)
+
+    default = build_features(raw)
+    assert not any(c.endswith("_targethour") for c in default.columns)
+
+    frame = build_features(raw, target_hour_weather=True)
+    assert frame.loc[timestamp, "Temperature_C_Toronto_targethour"] == 200.0
+    assert frame.loc[timestamp, "Temperature_C_Toronto_lag1"] == 199.0
+    # Demand lags are unaffected by the weather switch.
+    assert frame.loc[timestamp, "DemandLag_1"] == 12000 + 199 * 3
+
+
+# TEST 8: Ablation feature selection and recency weights.
+def test_feature_drop_and_recency_weights():
+    columns = ["DemandLag_1", "DemandLag_168", "Humidity_Pct_A_lag1", "Humidity_Pct_B_lag1"]
+    kept, dropped = select_features(columns, ["DemandLag_168", "Humidity_Pct_*"])
+    assert kept == ["DemandLag_1"]
+    assert dropped == ["DemandLag_168", "Humidity_Pct_A_lag1", "Humidity_Pct_B_lag1"]
+    # A pattern that matches nothing is treated as a typo.
+    with pytest.raises(ValueError, match="match no feature"):
+        select_features(columns, ["Demandlag_168"])
+
+    index = pd.DatetimeIndex(["2022-01-01T00:00Z", "2024-01-01T00:00Z"])
+    assert recency_weights(index, None) is None
+    weights = recency_weights(index, 2.0)
+    assert weights[-1] == pytest.approx(1.0)
+    assert weights[0] == pytest.approx(0.5, rel=1e-3)
+
+
+# TEST 9: Tune mode logs validation results and never scores the test split.
+def test_tune_mode_does_not_score_test(tmp_path):
+    idx = pd.date_range("2025-01-01T05:00:00Z", periods=60, freq="h")
+    frame = pd.DataFrame({
+        TARGET_COLUMN: np.arange(60) + 100.0,
+        "DemandLag_1": np.arange(60) + 99.0,
+        "DemandLag_24": np.arange(60) + 76.0,
+        "DemandLag_168": np.arange(60) - 68.0,
+        "HourOfDay": idx.hour,
+    }, index=idx)
+    frame.index.name = TIMESTAMP_COLUMN
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    frame.iloc[:40].to_csv(data_dir / "train.csv")
+    frame.iloc[40:50].to_csv(data_dir / "validation.csv")
+    frame.iloc[50:].to_csv(data_dir / "test.csv")
+
+    config = {
+        "seeds": [1, 2],
+        "features": {"target_hour_weather": False, "drop": ["HourOfDay"]},
+        "training": {"recency_half_life_years": None},
+        "models": {"ridge": {"alpha": 1.0},
+                   "xgboost": {"n_estimators": 5, "max_depth": 2, "n_jobs": 1}},
+    }
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump(config))
+
+    metrics = train_and_evaluate(
+        config_path=config_path, processed_dir=data_dir, results_dir=tmp_path / "results",
+        model_path=tmp_path / "model.joblib", experiments_dir=tmp_path / "experiments",
+    )
+    assert set(metrics["Split"]) == {"validation"}
+    assert not (tmp_path / "results").exists()
+
+    log = pd.read_csv(tmp_path / "experiments" / "log.csv")
+    # Three naive benchmarks + Ridge (deterministic) + XGBoost for each of two seeds.
+    assert len(log) == 6
+    assert log["Mode"].eq("tune").all()
+    assert log["Test_MAE_MW"].isna().all()
+    assert log["DroppedFeatures"].fillna("").str.contains("HourOfDay").any()
