@@ -1,53 +1,86 @@
-# This is the main file for the pipeline will include the functions to input and output the data the model requests
-from datetime import datetime, timedelta
-from model import predict
-import pandas as pd
+"""
+Main entry point for the Ontario Electricity Demand Forecasting project.
 
-def getData(df, date, hour, region):
-    d0 = datetime.strptime(date, "%Y-%m-%d")
+This script loads a trained machine learning model and predicts Ontario's
+electricity demand for a specified hour using historical demand and weather data.
 
-    def demand_at(date_obj, hour):
-        date_str = date_obj.strftime("%Y-%m-%d")
-        row = df[(df["Date"] == date_str) & (df["Hour"] == hour) & (df["Region"] == region)]
-        if row.empty:
-            return None
-        return row["Ontario Demand"].values[0]
-    
-    tDemand = demand_at(d0, hour)
+All input features are generated automatically to ensure consistency
+between model training and prediction.
+"""
 
-    if hour - 1 >= 0:
-        prevDemand = demand_at(d0, hour - 1)
-    else:
-        prev_day = d0 - timedelta(days=1)
-        prevDemand = demand_at(prev_day, 23)
+import argparse
+from pathlib import Path
 
-    prev_day_24 = d0 - timedelta(days=1)
-    yestDemand = demand_at(prev_day_24, hour)
-    return tDemand, prevDemand, yestDemand
-
-print("Loading Data")
-df = pd.read_csv(
-    "ml_ready_demand_and_weather.csv",
-    dtype={
-        "Date": str,
-        "Hour": int,
-        "Market Demand": int,
-        "Ontario Demand": int,
-        "Region": str,
-        "Temperature_C": float,
-        "Humidity_Pct": float
-    }
-)
-print("Data Loaded")
+from model import MODEL_PATH, predict
+from prepare_features import SOURCE_FILE
 
 
-date = str(input("Input date (2020-01-01) or 0 for default values: "))
-if date == "0":
-    predict(df, "2023-04-05", 12, "Toronto", -0.5, 83, 12345, 12483, 12908)
-else:
-    hour = int(input("Input hour: "))
-    region = str(input("Input Location: "))
-    temperature = int(input("Input temperature: "))
-    humidity = int(input("Input humidity: "))
-    tDemand, prevDemand, yestDemand = getData(df,date, hour, region)
-    predict(df,date, hour, region, temperature, humidity, tDemand, prevDemand, yestDemand)
+def main() -> None:
+
+    # Set up command-line arguments so users can specify a forecast hour,
+    # dataset, or trained model without modifying the source code.
+    parser = argparse.ArgumentParser(
+        description="Forecast Ontario demand one hour ahead from historical demand and weather"
+    )
+
+    # Specify the UTC hour to predict.
+    # If omitted, the model forecasts one hour after the latest available observation.
+    parser.add_argument(
+        "--timestamp-utc",
+        help="Optional target hour including timezone, e.g. 2026-10-01T17:00:00Z"
+    )
+
+    # Specify the dataset containing historical electricity demand and weather.
+    # By default, use the merged dataset defined in prepare_features.py.
+    parser.add_argument(
+        "--data",
+        type=Path,
+        default=SOURCE_FILE,
+        help="Merged IESO/weather CSV with complete historical records"
+    )
+
+    # Specify the location of the trained machine learning model.
+    # By default, use the saved model defined in model.py.
+    parser.add_argument(
+        "--model",
+        type=Path,
+        default=MODEL_PATH,
+        help="Trained model.joblib bundle"
+    )
+
+    # Read the command-line arguments provided by the user.
+    arguments = parser.parse_args()
+
+    # Generate the required features from historical data, load the trained
+    # model, and predict electricity demand for the selected hour.
+    # This ensures that prediction uses the same feature engineering as training.
+    result = predict(
+        timestamp_utc=arguments.timestamp_utc,
+        data_path=arguments.data,
+        model_path=arguments.model
+    )
+
+    # Display the model information, prediction type, forecast timestamp,
+    # and predicted electricity demand in megawatts (MW).
+    print(f"Model: {result['model']}")
+    print(f"Prediction type: {result['type']}")
+    print(f"Target hour (UTC): {result['target_timestamp_utc']}")
+    print(f"Predicted Ontario demand: {result['prediction_mw']:,.2f} MW")
+
+    # If the predicted hour is included in the historical dataset,
+    # display the actual demand so it can be compared with the prediction.
+    if result["observed_mw"] is not None:
+        print(f"Historical actual demand: {result['observed_mw']:,.2f} MW")
+
+    # Explain an important limitation of the current forecasting approach:
+    # weather measurements must already be available when making a prediction.
+    print(
+        "Data limitation: historical weather observations must be "
+        "available at prediction issue time."
+    )
+
+
+# Run the forecasting program only when this file is executed directly.
+# This prevents the main() function from running when imported by another script.
+if __name__ == "__main__":
+    main()

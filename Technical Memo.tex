@@ -1,0 +1,129 @@
+% Ontario Electricity Demand Forecasting — Baseline Technical Memo
+% Compile with: pdflatex "Technical Memo.tex"
+\documentclass[11pt,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=0.79in,top=0.76in,bottom=0.73in]{geometry}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+\usepackage{lastpage}
+
+\definecolor{ink}{HTML}{19344A}
+\definecolor{rulegray}{HTML}{CED5DA}
+\hypersetup{colorlinks=true,linkcolor=ink,urlcolor=ink}
+
+\titleformat{\section}{\normalsize\bfseries\color{ink}}{\thesection}{0.55em}{}
+\titlespacing*{\section}{0pt}{10pt plus 2pt minus 1pt}{4pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt plus 1pt minus 1pt}
+\setlength{\tabcolsep}{10pt}
+\renewcommand{\arraystretch}{1.14}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\fancyfoot[L]{\footnotesize Ontario electricity demand forecasting}
+\fancyfoot[R]{\footnotesize Page \thepage\ of \pageref{LastPage}}
+
+\begin{document}
+
+{\LARGE\bfseries\color{ink} Technical Memorandum}\par
+\vspace{3pt}
+{\normalsize \textbf{Hourly Ontario Electricity Demand Forecasting} --- Milestone 3}\par
+\vspace{6pt}
+\hrule height 0.6pt
+
+\section{Objective and scope}
+Develop a reproducible one-hour-ahead forecast of Ontario-wide electricity
+demand, measured in megawatts (MW). The prediction target is demand at UTC hour
+$t$. Inputs include calendar information (hour of day, day of week, and
+season), previously observed demand at $t-1$, $t-24$, and $t-168$ hours, and
+previous-hour temperature and humidity observations across 12 Ontario
+locations. The model is evaluated using historical data to predict electricity
+demand one hour ahead, repeating this process across the test period.
+
+\section{Data pipeline and split}
+Demand comes from IESO public reports and historical weather from Open-Meteo.
+The pipeline merges timestamps in UTC: IESO reporting hours are fixed EST
+(UTC$-5$), while Open-Meteo returns UTC directly, so IESO hours are converted
+to UTC before joining. \texttt{PowerDataAndMerge.py} performs the merge, while
+\texttt{prepare\_features.py} validates required columns, duplicates, value
+ranges, and demand consistency; rebuilds a continuous hourly index (one hourly
+timestamp is missing from the source) before creating lags; and excludes rows
+with unavailable inputs. Same-hour observed weather is not used as a predictor,
+which prevents target-hour leakage; we take the reasonable position that
+weather does not change materially between consecutive hours.
+
+The frozen dataset has 59{,}568 observed demand hours, one missing hourly
+timestamp, and 59{,}397 usable model examples. Chronological
+train/validation/test splits (70\%/15\%/15\%) comprise 41{,}577 training
+hours (Jan.~2020--Oct.~2024), 8{,}910 validation hours
+(Oct.~2024--Oct.~2025), and 8{,}910 held-out test hours
+(Oct.~2025--Oct.~2026). The series is not randomly shuffled, which prevents
+look-ahead leakage.
+
+\section{Models and evaluation}
+Three naive benchmarks copy observed demand from the preceding hour, day, or
+week. The course-level statistical baseline is \texttt{StandardScaler} followed
+by Ridge regression ($\alpha=1$). The learned baseline model is fit on the training partition.
+Validation mean absolute error (MAE) guides model selection. Validation was used for selection; 
+the test set was evaluated once after selection for this milestone and was not used for tuning. 
+Additional reported metrics include root mean squared error (RMSE), mean absolute percentage 
+error (MAPE), and signed bias (predicted minus actual).
+
+\section{Baseline results}
+\begin{table}[h!]
+\centering
+\caption{Model comparison in MW; \textbf{lower MAE is better}.}
+\vspace{-3pt}
+\begin{tabular}{@{}l r r@{}}
+\toprule
+\textbf{Model} & \textbf{Validation MAE} & \textbf{Test MAE} \\
+\midrule
+Naive: previous hour  &  451.78 &  428.36 \\
+Naive: previous day   &  747.47 &  786.38 \\
+Naive: previous week  & 1180.72 & 1116.63 \\
+Ridge regression      &  365.20 &  356.74 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\vspace{-7pt}
+Ridge regression achieves a held-out test MAE of 356.74~MW, representing a
+16.7\% improvement over the strongest naive benchmark (previous hour:
+428.36~MW). Its validation MAE is 365.20~MW. Model performance is assessed on
+the validation set, while the test set is reserved for final evaluation.
+
+\section{Discrepancy analysis}
+Ridge regression has a mean signed error of $+73.72$~MW, indicating modest
+overprediction. The 90th-percentile absolute error is 738.08~MW, and the
+largest absolute error is 1,726.45~MW (16~July~2026 UTC). The worst hour by
+MAE is 00:00 fixed EST (727.39~MW), while July has the highest monthly MAE
+(485.40~MW). Prediction errors are similar across low-demand (343.79~MW) and
+high-demand (345.72~MW) hours, suggesting that demand magnitude alone does not
+explain forecasting inaccuracies.
+
+\section{Start / Stop / Continue}
+\textbf{Start.} An append-only experiment log recording commit hash, data
+checksum, seed, hyperparameters, and metrics; repeated-seed evaluation for
+XGBoost (seeds 42, 43, 44, reported as mean $\pm$ standard deviation, with
+Ridge noted as deterministic); a pre-registered hyperparameter grid applied on
+validation only; and one ablation, such as removing \texttt{DemandLag\_168}. \\
+\textbf{Stop.} Maintaining two divergent pipelines (only
+\texttt{prepare\_features.py} will remain authoritative), interactive prompts
+and live-API dependence in the demonstration, and any test-set evaluation
+before final model selection. \\
+\textbf{Continue.} The past-only leakage controls
+and pipeline assertions, the pinned environment, the pre-registered primary
+metric, and the non-literature framing of the discrepancy analysis.
+
+\section*{Reproducibility}
+The project uses Python 3.13, pinned dependencies in \texttt{requirements.txt}, 
+and seed 42. From the repository root, run \texttt{python prepare\_features.py}, 
+\texttt{python setup\_and\_train\_model.py}, \texttt{python -m pytest -q}, 
+and \texttt{python main.py}. 
+\end{document}
