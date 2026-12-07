@@ -1,109 +1,94 @@
-# Technical Memorandum
+# Forecasting Hourly Ontario Electricity Demand Using Time-Series Machine Learning
 
-**Hourly Ontario Electricity Demand Forecasting — Milestone 3**
+CSCI 3052U final project: Massi Afzal, Mohammed Ayaan, Jayden Barber, Jacob Mendler, Riley Singfield.
 
-## 1. Objective and Scope
+## Project Summary
 
-Develop a reproducible one-hour-ahead forecast of Ontario-wide electricity demand, measured in megawatts (MW). The prediction target is demand at UTC hour $t$. Inputs include calendar information (hour of day, day of week, and season), previously observed demand at $t-1$, $t-24$, and $t-168$ hours, and previous-hour temperature and humidity observations across 12 Ontario locations. The model is evaluated using historical data to predict electricity demand one hour ahead, repeating this process across the test period.
+We forecast Ontario's total electricity demand (MW) one hour ahead, using calendar features, demand lags (1 h, 24 h, 168 h) and previous-hour temperature and humidity from 12 Ontario cities. We compare three naive benchmarks, Ridge regression and XGBoost on a chronological 70/15/15 split. The selected model, XGBoost (max depth 7), reaches a test MAE of 204.88 MW (95% CI 193.44–218.80). That is 52% lower than the previous-hour persistence benchmark (428.36 MW) and 43% lower than Ridge (356.74 MW).
 
-## 2. Data Pipeline and Split
+## Environment Setup
 
-Demand comes from IESO public reports and historical weather from Open-Meteo. The pipeline merges timestamps in UTC: IESO reporting hours are fixed EST (UTC−5), while Open-Meteo returns UTC directly, so IESO hours are converted to UTC before joining.
-
-`PowerDataAndMerge.py` performs the merge, while `prepare_features.py` validates required columns, duplicates, value ranges, and demand consistency; rebuilds a continuous hourly index (one hourly timestamp is missing from the source) before creating lags; and excludes rows with unavailable inputs.
-
-Same-hour observed weather is not used as a predictor, which prevents target-hour leakage; we take the reasonable position that weather does not change materially between consecutive hours.
-
-The frozen dataset has 59,568 observed demand hours, one missing hourly timestamp, and 59,397 usable model examples.
-
-Chronological train/validation/test splits (70%/15%/15%) comprise:
-
-- **Training:** 41,577 hours (Jan. 2020–Oct. 2024)
-- **Validation:** 8,910 hours (Oct. 2024–Oct. 2025)
-- **Testing:** 8,910 hours (Oct. 2025–Oct. 2026)
-
-The series is not randomly shuffled, which prevents look-ahead leakage.
-
-## 3. Models and Evaluation
-
-Three naive benchmarks copy observed demand from the preceding hour, day, or week.
-
-The course-level statistical baseline is `StandardScaler` followed by Ridge regression ($\alpha = 1$).
-
-The learned baseline model is fit on the training partition. Validation mean absolute error (MAE) guides model selection.
-
-Validation was used for selection; the test set was evaluated once after selection for this milestone and was not used for tuning.
-
-Additional reported metrics include:
-
-- Root Mean Squared Error (RMSE)
-- Mean Absolute Percentage Error (MAPE)
-- Signed Bias (predicted minus actual)
-
-## 4. Baseline Results
-
-**Table 1: Model comparison in MW; lower MAE is better.**
-
-| Model | Validation MAE (MW) | Test MAE (MW) |
-|---|---:|---:|
-| Naive: Previous Hour | 451.78 | 428.36 |
-| Naive: Previous Day | 747.47 | 786.38 |
-| Naive: Previous Week | 1180.72 | 1116.63 |
-| Ridge Regression | 365.20 | 356.74 |
-
-Ridge regression achieves a held-out test MAE of **356.74 MW**, representing a **16.7% improvement** over the strongest naive benchmark (previous hour: 428.36 MW).
-
-Its validation MAE is 365.20 MW.
-
-Model performance is assessed on the validation set, while the test set is reserved for final evaluation.
-
-## 5. Discrepancy Analysis
-
-Ridge regression has a mean signed error of **+73.72 MW**, indicating modest overprediction.
-
-The 90th-percentile absolute error is **738.08 MW**, and the largest absolute error is **1,726.45 MW** (16 July 2026 UTC).
-
-The worst hour by MAE is **00:00 fixed EST (727.39 MW)**, while July has the highest monthly MAE (**485.40 MW**).
-
-Prediction errors are similar across low-demand (**343.79 MW**) and high-demand (**345.72 MW**) hours, suggesting that demand magnitude alone does not explain forecasting inaccuracies.
-
-## 6. Start / Stop / Continue
-
-### Start
-
-- An append-only experiment log recording commit hash, data checksum, seed, hyperparameters, and metrics.
-- Repeated-seed evaluation for XGBoost (seeds 42, 43, 44), reported as mean ± standard deviation, with Ridge noted as deterministic.
-- A pre-registered hyperparameter grid applied on validation only.
-- One ablation experiment, such as removing `DemandLag_168`.
-
-### Stop
-
-- Maintaining two divergent pipelines. Only `prepare_features.py` will remain authoritative.
-- Interactive prompts and live-API dependence in the demonstration.
-- Any test-set evaluation before final model selection.
-
-### Continue
-
-- Past-only leakage controls and pipeline assertions.
-- The pinned environment.
-- The pre-registered primary metric.
-- The non-literature framing of the discrepancy analysis.
-
-## 7. Reproducibility
-
-The project uses **Python 3.13**, pinned dependencies in `requirements.txt`, and random seed 42.
-
-From the repository root, run:
+- **Python:** 3.13 (tested with 3.13.15). The committed results were first produced with Python 3.12.3 on Linux.
+- **OS / hardware tested:** Windows 10 (x86-64, 16 logical CPUs) and Ubuntu Linux (x86-64, 12 logical CPUs). CPU only; no GPU needed.
+- **Dependencies:** pinned in `requirements.txt` (NumPy 2.3.5, pandas 2.2.3, scikit-learn 1.8.0, XGBoost 3.1.3, matplotlib 3.10.8, pytest 9.0.2).
 
 ```bash
-python prepare_features.py
-python setup_and_train_model.py
-python -m pytest -q
-python main.py
+git clone https://github.com/Massiafz/Forecasting-Hourly-Ontario-Electricity-Demand-Using-Time-Series-Machine-Learning.git
+cd Forecasting-Hourly-Ontario-Electricity-Demand-Using-Time-Series-Machine-Learning
+python -m venv .venv
+# Windows:      .venv\Scripts\activate
+# macOS/Linux:  source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-Hyperparameters, seeds and feature switches are read from `config.yaml`. By default, training
-scores the validation split only. `python setup_and_train_model.py --final` also scores the test
-split and refreshes `results/`. Every run is appended to `experiments/log.csv`. See
-[experiments/README.md](experiments/README.md) for the Milestone 5 tuning workflow and the recorded
-starting settings.
+## Data Setup
+
+**No download is needed.** The frozen dataset used for every reported result is committed as `ml_ready_demand_and_weather.csv`. It covers 59,568 hourly demand records, 2020-01-01 to 2026-10-18, with one missing hour in the source.
+
+- **Demand:** IESO Public Reports, hourly Ontario Demand (`reports-public.ieso.ca/public/Demand/`). Public data, used under the IESO's terms of use.
+- **Weather:** Open-Meteo Historical Weather API (hourly 2 m temperature and relative humidity for 12 Ontario cities). Licensed under CC BY 4.0.
+
+`PowerDataAndMerge.py` is the script that originally built this file. **Do not rerun it to reproduce our results.** It downloads the *current* IESO year, so running it later pulls in newer hours and changes every split. Run it only to build an updated dataset (`python PowerDataAndMerge.py`, which needs internet access).
+
+## Main Result Regeneration
+
+```bash
+python reproduce.py          # add --tests to run the unit tests first
+```
+
+This runs the full pipeline in order and stops at the first failure:
+
+| Step                                                                                                            | Script                       | Outputs                                                                                                                                                                                                                                                       |
+| --------------------------------------------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Features, splits, benchmarks, Ridge, 10 XGBoost configurations, selection on validation MAE, test evaluation | `setup_and_train_model.py` | `processed/`, `model.joblib`, `results/baseline_table.csv`, `results/final_model_test_results.csv`, `results/hyperparameter_experiment_results.csv`, `results/predictions_*.csv`, `results/discrepancy_analysis.md`, `results/error_by_*.csv` |
+| 2. Moving-block bootstrap 95% CIs (24 h and 168 h blocks, 2,000 resamples)                                      | `analyze_uncertainty.py`   | `results/uncertainty/`                                                                                                                                                                                                                                      |
+| 3. Main-result and hyperparameter-sensitivity figures                                                           | `plot_results_figures.py`  | `results/figures/main_results.{png,pdf}`, `results/figures/hyperparameter_sensitivity.{png,pdf}`                                                                                                                                                          |
+| 4. Feature-group ablation (validation only)                                                                     | `run_ablation.py`          | `results/ablation/`                                                                                                                                                                                                                                         |
+| 5. Robustness to missing demand inputs (validation only)                                                        | `run_robustness.py`        | `results/robustness/`                                                                                                                                                                                                                                       |
+
+- **Seeds:** fixed at 42 for all models, bootstrap resampling and missing-input masks.
+- **Expected runtime:** about 30–60 s on a laptop CPU.
+
+To produce a single forecast with the saved model:
+
+```bash
+python main.py --timestamp-utc 2026-07-14T22:00:00Z
+```
+
+## Expected Output
+
+`python reproduce.py` should finish with this table (test split, 8,910 hours):
+
+```
+Main result (test split, MAE in MW, 95% block-bootstrap CI with 168 h blocks)
+Model                       MAE    CI low   CI high     RMSE  MAPE %
+Naive_previous_hour      428.36    405.97    454.08   538.04    2.56
+Naive_previous_day       786.38    712.61    869.77  1037.61    4.67
+Naive_previous_week     1116.63    958.79   1294.45  1495.35    6.58
+Ridge                    356.74    337.18    377.72   447.49    2.15
+XGB_Depth_7              204.88    193.44    218.80   267.70    1.21
+```
+
+The selected model's validation MAE is 177.03 MW, against 451.78 MW for persistence. It therefore clears the success criterion of being at least 5% below persistence.
+
+**Known small variation:** `XGB_Subsample_08` is the only configuration that uses random row sampling, and its scores can differ slightly across machines and thread counts. Every other model, including the selected one, reproduces exactly.
+
+## Repository Layout
+
+```
+reproduce.py               one-command regeneration (above)
+PowerDataAndMerge.py       original data download + merge (not needed to reproduce)
+prepare_features.py        validation, hourly reindexing, leakage-safe features, 70/15/15 split
+setup_and_train_model.py   benchmarks, Ridge, XGBoost tuning, evaluation, error analysis
+analyze_uncertainty.py     block-bootstrap confidence intervals
+plot_results_figures.py    report figures
+run_ablation.py            feature-group ablation
+run_robustness.py          missing-input stress test, training-history check
+model.py, main.py          load the saved model and forecast one hour
+tests/test_pipeline.py     unit tests (pytest)
+results/                   all generated tables, figures and logs
+```
+
+## License
+
+MIT. See `LICENSE`.
