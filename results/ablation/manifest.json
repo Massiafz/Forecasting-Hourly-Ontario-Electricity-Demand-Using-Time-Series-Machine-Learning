@@ -1,0 +1,46 @@
+{
+  "started_utc": "2026-11-21T20:21:59.035926+00:00",
+  "completed_utc": "2026-11-21T20:22:06.080130+00:00",
+  "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
+  "numpy": "2.3.5",
+  "pandas": "2.2.3",
+  "xgboost": "3.1.3",
+  "sklearn": "1.8.0",
+  "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39",
+  "logical_cpus": 12,
+  "git_head": "40d522f34bd28f6e71de87288fbb85ac5875a9db",
+  "script_sha256": "d22b90a8d651f560da67bc6596e939f45d4c7a7ebc9304f41beb69c1ea051f3a",
+  "input_sha256": {
+    "processed/train.csv": "6578af705fe763bb3f2a6cbfc5f557a72d8c9e7012d591e4cd863bac5ffe6808",
+    "processed/validation.csv": "873be29f7c995ad73f81d34c4cea5eb38e9249a9367d787cab71b4c52dfd50d9",
+    "results/hyperparameter_experiment_results.csv": "f88e477f6ef17fb73c92431aca2ebb8e0e5c00ad068d1ae821fe3642adc5e7cb",
+    "requirements.txt": "31fdfbb69ee40cb3abeecb9610b5fc833be2578e5281ab03d03fb580a6e7ee7a"
+  },
+  "train_start": "2020-01-08 05:00:00+00:00",
+  "train_end": "2024-10-05 13:00:00+00:00",
+  "validation_start": "2024-10-05 14:00:00+00:00",
+  "validation_end": "2025-10-11 23:00:00+00:00",
+  "saved_full_validation_MAE_MW": 177.02839155443323,
+  "reproduced_full_validation_MAE_MW": 177.02839155443323,
+  "reproduction_tolerance_MW": 0.001,
+  "hyperparameters": {
+    "n_estimators": 200,
+    "learning_rate": 0.05,
+    "max_depth": 7,
+    "subsample": 1.0,
+    "colsample_bytree": 1.0,
+    "random_state": 42,
+    "objective": "reg:squarederror",
+    "n_jobs": -1
+  },
+  "design": "One feature-group removal per variant; fixed hyperparameters and identical rows.",
+  "training_seeds": [
+    42
+  ],
+  "test_evaluated": false,
+  "original_inputs_unchanged": true,
+  "interpretation": "Development-set diagnostic, not independent final evaluation or causal attribution.",
+  "parameter_encoding": "NaN string represents the XGBoost missing-value sentinel.",
+  "prior_attempt": "Fits completed; JSON export rejected the default NaN missing-value sentinel. Serialization fixed and all fits rerun.",
+  "output_policy": "Reruns replace only files in results/ablation; archive a run before repeating if needed."
+}

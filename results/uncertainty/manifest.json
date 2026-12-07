@@ -1,0 +1,31 @@
+{
+  "created_utc": "2026-11-21T20:09:24.351758+00:00",
+  "python": "3.12.3",
+  "numpy": "1.26.4",
+  "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39",
+  "seed": 42,
+  "repetitions": 2000,
+  "mean_block_hours": [
+    24,
+    168
+  ],
+  "selected_model": "XGB_Depth_7",
+  "rows": 8910,
+  "start_utc": "2025-10-12T00:00:00+00:00",
+  "end_utc": "2026-10-18T05:00:00+00:00",
+  "gaps": 0,
+  "checksum_algorithm": "sha256",
+  "input_checksums": {
+    "predictions_test.csv": "c0543acdd087b79fe29ad20e1797d9358864371a810bde1e9ed3efd254856843",
+    "baseline_table.csv": "68a9ee95a09dade0817ce40e177a83520e1076c291f84116f2e299161b0a53ed",
+    "final_model_test_results.csv": "3950589e7852214fd8a0c4dff0a00edb112ff257b10e188556bbe2e9da400238",
+    "hyperparameter_experiment_results.csv": "f88e477f6ef17fb73c92431aca2ebb8e0e5c00ad068d1ae821fe3642adc5e7cb",
+    "setup_and_train_model.py": "bf15ae249e54ea6ede58ff1428aa93d5a0c1050c0527c4c713dbfd2b93b6954b",
+    "requirements.txt": "31fdfbb69ee40cb3abeecb9610b5fc833be2578e5281ab03d03fb580a6e7ee7a"
+  },
+  "script_sha256": "ab736705ad2b1292810a1d0904891767103615bf72cf76b0eafca2b7a5916106",
+  "confidence_method": "pointwise percentile, linear quantiles",
+  "circular_boundary": true,
+  "training_randomness_assessed": false,
+  "bootstrap_SD_note": "Resampling variability, NOT standard deviation across model-training seeds."
+}

@@ -1,0 +1,3 @@
+analysis_id,method,seed,mean_block_hours,repetitions,observations,models,fitting_performed,observation
+U024,paired stationary bootstrap,42,24,2000,8910,14,False,"Fixed selected configuration; retrospective test-period uncertainty, not selection."
+U168,paired stationary bootstrap,42,168,2000,8910,14,False,"Fixed selected configuration; retrospective test-period uncertainty, not selection."
